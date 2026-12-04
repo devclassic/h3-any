@@ -8,9 +8,11 @@
     "format": "prettier -w ."
   },
   "devDependencies": {
+    "@fontsource-variable/noto-sans-sc": "^5.3.1",
     "@vitejs/plugin-vue": "^6.1.1",
     "@webviewjs/webview": "^0.6.0",
     "cross-spawn": "^8.0.0",
+    "element-plus": "^2.14.9",
     "fs-extra": "^11.4.1",
     "prettier": "^3.10.1",
     "vite": "^8.4.1",

@@ -7,9 +7,9 @@ const isDev = process.env.NODE_ENV === 'development'
 const app = new Application()
 
 const win = app.createBrowserWindow({
-  title: '测试窗口',
-  width: 640,
-  height: 480,
+  title: 'h3-any',
+  width: 480,
+  height: 720,
   visible: false,
 })
 
