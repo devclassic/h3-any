@@ -1,0 +1,19 @@
+{
+  "name": "h3-any",
+  "version": "0.1.0",
+  "type": "module",
+  "scripts": {
+    "dev": "deno -A scripts/dev.js",
+    "build": "deno -A scripts/build.js",
+    "format": "prettier -w ."
+  },
+  "devDependencies": {
+    "@vitejs/plugin-vue": "^6.1.1",
+    "@webviewjs/webview": "^0.6.0",
+    "cross-spawn": "^8.0.0",
+    "fs-extra": "^11.4.1",
+    "prettier": "^3.10.1",
+    "vite": "^8.4.1",
+    "vue": "^3.5.47"
+  }
+}
