@@ -91,7 +91,7 @@
     <template #footer>
       <div class="footer">
         <el-button :disabled="!hasAny" @click="clearAll">清空全部</el-button>
-        <el-button type="primary" @click="visible = false">完成</el-button>
+        <el-button type="primary" @click="visible = false">关闭</el-button>
       </div>
     </template>
   </el-dialog>

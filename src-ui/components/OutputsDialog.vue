@@ -1,5 +1,5 @@
 <template>
-  <el-dialog v-model="visible" title="已生成" width="92%" append-to-body class="outputs-dialog">
+  <el-dialog v-model="visible" title="已经完成" width="92%" append-to-body class="outputs-dialog">
     <div class="preview">
       <video
         v-if="current"
@@ -47,11 +47,11 @@
         </div>
       </div>
     </div>
-    <el-empty v-else description="暂无生成记录" :image-size="60" class="empty" />
+    <el-empty v-else description="暂无已完成的视频" :image-size="60" class="empty" />
 
     <template #footer>
       <div class="footer">
-        <span class="count">{{ items.length }} 个文件</span>
+        <span class="count">共 {{ items.length }} 个视频</span>
         <el-button type="primary" @click="visible = false">关闭</el-button>
       </div>
     </template>

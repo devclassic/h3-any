@@ -60,7 +60,7 @@
         class="submit-cancel"
         @click="cancelAllJobs"
       >
-        取消
+        全部取消
       </el-button>
     </div>
   </div>
@@ -485,7 +485,7 @@
     margin: 0;
   }
   .submit-cancel {
-    width: 92px;
+    width: 104px;
     flex: none;
     margin: 0;
   }

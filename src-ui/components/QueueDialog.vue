@@ -32,7 +32,7 @@
 
     <template #footer>
       <div class="footer">
-        <span class="count">{{ doneCount }} 已完成 · 共 {{ tasks.length }}</span>
+        <span class="count">已完成 {{ doneCount }} · 共 {{ tasks.length }}</span>
         <el-button type="primary" @click="visible = false">关闭</el-button>
       </div>
     </template>
