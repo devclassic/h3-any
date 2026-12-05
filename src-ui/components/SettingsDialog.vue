@@ -60,6 +60,10 @@
         </div>
       </el-form-item>
 
+      <div class="estimate" :class="{ bad: estimateBad, busy: estimating }">
+        {{ estimateText }}
+      </div>
+
       <el-form-item label="生成模式">
         <el-select v-model="draft.mode" class="grow" placeholder="请选择生成模式">
           <el-option
@@ -239,7 +243,7 @@
 <script setup>
   import { computed, reactive, ref, watch } from 'vue'
   import { ElMessage } from 'element-plus'
-  import { listLoras } from '../lib/api'
+  import { estimateMemory, listLoras } from '../lib/api'
   import {
     FORMAT_OPTIONS,
     FRAME_MAX,
@@ -269,6 +273,102 @@
   const loraFiles = ref([])
   const loadingLoras = ref(false)
 
+  // ── 内存/显存预估 ────────────────────────────────────────────────────────────
+  // 直接问引擎（--estimate-memory），比自己维护一张对照表准，任何宽高帧数都能算
+  const need = ref(null)
+  const needError = ref('')
+  const estimating = ref(false)
+  let estimateTimer = null
+  let estimateSeq = 0
+
+  const estimateOptions = () => {
+    const a = store.assets
+    const accel = findAccel(draft.mode, draft.accel)
+    const loras = []
+    if (accel.lora) loras.push({ path: accel.lora, scale: 1 })
+    for (const item of draft.loras) if (item.path) loras.push({ path: item.path, scale: item.scale })
+
+    return {
+      prompt: 'estimate',
+      mode: draft.mode,
+      width: draft.width,
+      height: draft.height,
+      frames: draft.frames,
+      steps: draft.steps,
+      seed: draft.seed,
+      format: draft.format,
+      ramBudget: draft.ramBudget,
+      vramBudget: draft.vramBudget,
+      roughMode: draft.roughMode,
+      gpuId: draft.gpuId,
+      refShortEdge: draft.refShortEdge,
+      refVideoShortEdge: draft.refVideoShortEdge,
+      first: a.first?.path || '',
+      last: a.last?.path || '',
+      refs: a.refs.map(item => item.path).filter(Boolean),
+      videos: a.videos.map(item => item.path).filter(Boolean),
+      audios: a.audios.map(item => item.path).filter(Boolean),
+      loras,
+    }
+  }
+
+  const runEstimate = async () => {
+    const options = estimateOptions()
+
+    if (['i2va', 'fl2va'].includes(options.mode) && !options.first) {
+      need.value = null
+      needError.value = '选择首帧图后可估算'
+      return
+    }
+    if (options.mode === 'ref2va' && !options.refs.length && !options.videos.length) {
+      need.value = null
+      needError.value = '选择参考素材后可估算'
+      return
+    }
+
+    const seq = ++estimateSeq
+    estimating.value = true
+    const res = await estimateMemory(options)
+    if (seq !== estimateSeq) return
+    estimating.value = false
+
+    if (res.ok) {
+      need.value = { ram: res.ram, vram: res.vram }
+      needError.value = ''
+      return
+    }
+    need.value = res.need || null
+    needError.value = res.error || '估算失败'
+  }
+
+  const scheduleEstimate = () => {
+    clearTimeout(estimateTimer)
+    estimateTimer = setTimeout(runEstimate, 700)
+  }
+
+  const estimateBad = computed(() => {
+    if (!need.value) return false
+    const { ram, vram } = need.value
+    if (draft.ramBudget && ram > draft.ramBudget) return true
+    if (draft.vramBudget && vram > draft.vramBudget) return true
+    return false
+  })
+
+  const estimateText = computed(() => {
+    if (estimating.value) return '正在估算内存需求…'
+    if (!need.value) return needError.value || ''
+
+    const { ram, vram } = need.value
+    const base = `预计需要 内存 ${ram} MiB / 显存 ${vram} MiB`
+
+    if (!estimateBad.value) return base
+
+    const short = []
+    if (draft.ramBudget && ram > draft.ramBudget) short.push(`内存上限 ${draft.ramBudget}`)
+    if (draft.vramBudget && vram > draft.vramBudget) short.push(`显存上限 ${draft.vramBudget}`)
+    return `${base}，超过当前${short.join(' / ')}，请调大或填 0 自动分配`
+  })
+
   const refreshLoras = async () => {
     loadingLoras.value = true
     try {
@@ -278,11 +378,39 @@
     }
   }
 
-  watch(visible, open => {
-    if (!open) return
-    Object.assign(draft, clone(store.settings))
-    refreshLoras()
-  })
+  watch(
+    visible,
+    open => {
+      if (!open) {
+        clearTimeout(estimateTimer)
+        estimateSeq += 1
+        return
+      }
+      Object.assign(draft, clone(store.settings))
+      refreshLoras()
+      scheduleEstimate()
+    },
+    { immediate: true },
+  )
+
+  // 宽高、时长、模式、加速、上限变化时重新估算（防抖）
+  watch(
+    () => [
+      draft.width,
+      draft.height,
+      draft.frames,
+      draft.mode,
+      draft.accel,
+      draft.ramBudget,
+      draft.vramBudget,
+      draft.refShortEdge,
+      draft.refVideoShortEdge,
+      activeLoras.value.length,
+    ],
+    () => {
+      if (visible.value) scheduleEstimate()
+    },
+  )
 
   const snap32 = value => {
     const n = Math.round((Number(value) || 32) / 32) * 32
@@ -366,6 +494,19 @@
     font-size: 12px;
     color: #909399;
     flex: none;
+  }
+
+  .estimate {
+    margin: -2px 0 10px 72px;
+    font-size: 12px;
+    line-height: 1.5;
+    color: #909399;
+  }
+  .estimate.bad {
+    color: #f56c6c;
+  }
+  .estimate.busy {
+    color: #c0c4cc;
   }
   .times {
     margin: 0 6px;

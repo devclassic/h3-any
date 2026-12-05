@@ -66,8 +66,8 @@ export const defaultAccelFor = mode => (mode === 'ref2va' ? 'pika2' : 'pi2')
 export const randomSeed = () => Math.floor(Math.random() * 4294967295)
 
 export const defaults = () => ({
-  ramBudget: 4096,
-  vramBudget: 4096,
+  ramBudget: 8192,
+  vramBudget: 6144,
   width: 352,
   height: 640,
   frames: 124,

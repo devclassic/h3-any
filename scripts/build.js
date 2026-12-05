@@ -23,6 +23,8 @@ spawnSync(
     '-A',
     '--node-modules-dir=none',
     '--exclude-unused-npm',
+    // cross-spawn 的类型声明引用了 @types/node，项目里没有这份类型，跳过检查
+    '--no-check',
     isWin ? '--no-terminal' : false,
     icon,
     '--engine=quickjs',

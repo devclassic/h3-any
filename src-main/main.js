@@ -1,6 +1,6 @@
 import { Application } from '@webviewjs/webview'
 import { serve } from './protocol.js'
-import { cancelAll, getJob, getQueue, removeTask, startJob } from './engine.js'
+import { cancelAll, estimateMemory, getJob, getQueue, removeTask, startJob } from './engine.js'
 import {
   OUTPUT_DIR,
   deleteOutput,
@@ -63,6 +63,7 @@ view.expose('api', {
   getJob,
   getQueue,
   removeTask,
+  estimateMemory,
 })
 
 app.run()

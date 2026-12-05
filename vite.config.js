@@ -1,7 +1,18 @@
 import { createReadStream, statSync } from 'fs'
+import { createRequire } from 'module'
 import { defineConfig } from 'vite'
-import { extname, join, resolve } from 'path'
+import { dirname, extname, join, resolve } from 'path'
 import Vue from '@vitejs/plugin-vue'
+
+const require = createRequire(import.meta.url)
+
+/**
+ * loading-dev-vue 的入口里有 `import './style.css'`，但打包时这段会被摇掉，
+ * 导致 spinner 没有尺寸和动画样式（SVG 会按默认大小铺满容器）。
+ * 这里按包入口定位它的样式文件，业务代码里写 'loading-dev-vue/style.css' 即可，
+ * 不用关心 node_modules 的真实路径。
+ */
+const loadingStyle = join(dirname(require.resolve('loading-dev-vue')), 'style.css')
 
 /**
  * 开发模式下把 /output/ 映射到磁盘上的 output 目录，
@@ -76,6 +87,9 @@ const outputFiles = () => {
 export default defineConfig({
   plugins: [Vue(), outputFiles()],
   base: './',
+  resolve: {
+    alias: [{ find: 'loading-dev-vue/style.css', replacement: loadingStyle }],
+  },
   build: {
     outDir: 'ui',
   },

@@ -109,6 +109,17 @@ export const getQueue = async () => {
   }
 }
 
+/** 只算内存规划，返回 { ok, ram, vram } 或 { ok:false, need:{ram,vram}, error } */
+export const estimateMemory = async options => {
+  const fn = bridge()?.estimateMemory
+  if (typeof fn !== 'function') return { ok: false, error: '主进程缺少 estimateMemory 接口，请重启应用' }
+  try {
+    return (await fn(options)) || { ok: false, error: '估算没有返回结果' }
+  } catch (error) {
+    return { ok: false, error: describe(error) }
+  }
+}
+
 /** 删除一个还没开始的任务 */
 export const removeTask = async uid => {
   const fn = bridge()?.removeTask

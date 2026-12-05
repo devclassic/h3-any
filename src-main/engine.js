@@ -1,5 +1,6 @@
-import { mkdir, stat } from 'fs/promises'
+import { mkdir, stat, writeFile } from 'fs/promises'
 import { join } from 'path'
+import { spawn } from 'cross-spawn'
 import { ENGINE_PATH, OUTPUT_DIR, RUNTIME_DIR, ensureOutputDir } from './runtime.js'
 
 /**
@@ -209,8 +210,8 @@ const validate = async options => {
     steps,
     seed,
     format,
-    ramBudget: checkNumber(options.ramBudget ?? 4096, 0, 262144, '内存上限'),
-    vramBudget: checkNumber(options.vramBudget ?? 4096, 0, 262144, '显存上限'),
+    ramBudget: checkNumber(options.ramBudget ?? 8192, 0, 262144, '内存上限'),
+    vramBudget: checkNumber(options.vramBudget ?? 6144, 0, 262144, '显存上限'),
     roughMode: Math.min(3, Math.max(0, Number(options.roughMode) || 0)),
     gpuId: Number.isInteger(options.gpuId) ? options.gpuId : -1,
     refShortEdge: Number(options.refShortEdge) || 2048,
@@ -248,7 +249,7 @@ const watch = (stream, onLine) => {
   pump().catch(() => {})
 }
 
-/** 结束子进程。Windows 上再补一刀 taskkill，避免 kill 落空 */
+/** 结束子进程 */
 const killChild = child => {
   if (!child) return
   try {
@@ -256,16 +257,15 @@ const killChild = child => {
   } catch {
     // 忽略
   }
-  if (process.platform === 'win32' && child.pid) {
-    try {
-      new Deno.Command('taskkill', {
-        args: ['/F', '/T', '/PID', String(child.pid)],
-        stdout: 'null',
-        stderr: 'null',
-      }).spawn()
-    } catch {
-      // 忽略
-    }
+}
+
+/** kill 没生效时的补救：直接发 SIGKILL（Windows 上同样映射为强制终止） */
+const hardKill = child => {
+  if (!child) return
+  try {
+    child.kill('SIGKILL')
+  } catch {
+    // 忽略
   }
 }
 
@@ -277,6 +277,39 @@ const settleCancelled = task => {
   task.output = ''
   task.finishedAt = Date.now()
   if (current === task) next()
+}
+
+/** 把引擎的报错翻译成能照着做的提示；认不出就返回空串 */
+const explainFailure = task => {
+  const text = task.log.join('\n')
+  const budget = task.options || {}
+
+  // 内存规划阶段就放弃：DiT core needs at least X MiB RAM and Y MiB VRAM
+  const need = /needs at least (\d+) MiB RAM and (\d+) MiB VRAM/i.exec(text)
+  if (need) {
+    const ram = Number(need[1])
+    const vram = Number(need[2])
+    const short = []
+    if (budget.ramBudget && ram > budget.ramBudget) short.push(`内存 ${budget.ramBudget} → 至少 ${ram}`)
+    if (budget.vramBudget && vram > budget.vramBudget) short.push(`显存 ${budget.vramBudget} → 至少 ${vram}`)
+    if (short.length) {
+      return `上限不够：${short.join('，')} MiB。请在「参数设置」把上限调大，或填 0 让引擎自动分配。`
+    }
+  }
+
+  if (/cannot read PNG, JPEG or WebP image dimensions/i.test(text)) {
+    return '图片读不出来：引擎只支持 PNG / JPEG / WebP，且文件要完整。换一张图或另存为 PNG 再试。'
+  }
+
+  if (/image dimension too large/i.test(text)) {
+    return '图片尺寸超出上限，请先缩小图片。'
+  }
+
+  if (/failed to initialize Vulkan|requested Vulkan device is unavailable/i.test(text)) {
+    return 'Vulkan 初始化失败：显卡驱动异常，或显存被其它程序占满。'
+  }
+
+  return ''
 }
 
 /** 真正跑一个队列里的任务，结束后自动接力下一个 */
@@ -293,6 +326,7 @@ const execute = async task => {
   task.message = '正在启动引擎'
   task.output = ''
   task.error = ''
+  task.log = []
   task.outputPath = outputPath
   task.startedAt = Date.now()
   task.finishedAt = 0
@@ -318,12 +352,13 @@ const execute = async task => {
 
   let child
   try {
-    child = new Deno.Command(ENGINE_PATH, {
-      args,
+    // cross-spawn 的 windowsHide 会让引擎拿到一个「没有窗口」的控制台，
+    // 打包成 GUI 程序后不会再弹黑框；stdio 用管道保持进度输出
+    child = spawn(ENGINE_PATH, args, {
       cwd: RUNTIME_DIR,
-      stdout: 'piped',
-      stderr: 'piped',
-    }).spawn()
+      windowsHide: true,
+      stdio: ['pipe', 'pipe', 'pipe'],
+    })
   } catch (error) {
     task.status = 'error'
     task.error = `无法启动引擎：${error.message}`
@@ -352,6 +387,10 @@ const execute = async task => {
   const onLine = line => {
     if (!line.trim()) return
     task.raw = line
+
+    // 留一份最近的输出，失败时用它说明原因
+    task.log.push(line)
+    if (task.log.length > 200) task.log.shift()
 
     const dit = line.match(/^DiT\s+(\d+)\s*\/\s*(\d+)/i)
     if (dit) {
@@ -406,7 +445,9 @@ const execute = async task => {
   watch(child.stderr, onLine)
 
   ;(async () => {
-    const status = await child.status
+    const { code, signal } = await new Promise(resolve => {
+      child.on('close', (code, signal) => resolve({ code, signal }))
+    })
     const finished = current === task
     task.finishedAt = Date.now()
 
@@ -414,15 +455,24 @@ const execute = async task => {
       task.status = 'cancelled'
       task.message = ''
       task.output = ''
-    } else if (status.success && (await isFile(outputPath))) {
+    } else if (code === 0 && (await isFile(outputPath))) {
       task.status = 'done'
       task.progress = 100
       task.message = ''
       task.output = name
     } else if (finished) {
       task.status = 'error'
-      task.error = `引擎退出（代码 ${status.code}）`
+      const head = `引擎退出（${signal ? `信号 ${signal}` : `代码 ${code}`}）`
+      const hint = explainFailure(task)
+      const tail = task.log.slice(-4).join('\n').trim()
+      task.error = [head, hint, tail].filter(Boolean).join('\n')
       task.message = ''
+      // 完整输出落盘，方便排查
+      try {
+        await writeFile(join(OUTPUT_DIR, 'last-error.log'), `${task.log.join('\n')}\n`, 'utf8')
+      } catch {
+        // 忽略
+      }
     }
 
     if (finished) next()
@@ -434,6 +484,67 @@ const next = () => {
   if (stopping) return
   const task = tasks.find(item => item.status === 'pending')
   if (task) execute(task)
+}
+
+/**
+ * 只算内存规划，不跑推理。
+ * 前端改宽高/时长时用它实时提示「至少需要多少内存和显存」。
+ */
+export const estimateMemory = async options => {
+  if (current && (current.status === 'running' || current.status === 'cancelling')) {
+    return { ok: false, error: '生成中，暂不估算' }
+  }
+
+  let clean
+  try {
+    clean = await validate(options)
+  } catch (error) {
+    return { ok: false, error: error.message }
+  }
+
+  await ensureOutputDir()
+  const args = ['--estimate-memory', ...buildArgs(clean, join(OUTPUT_DIR, '__estimate.webm'))]
+
+  let child
+  try {
+    child = spawn(ENGINE_PATH, args, {
+      cwd: RUNTIME_DIR,
+      windowsHide: true,
+      stdio: ['ignore', 'pipe', 'pipe'],
+    })
+  } catch (error) {
+    return { ok: false, error: `无法启动引擎：${error.message}` }
+  }
+
+  let text = ''
+  child.stdout?.on('data', chunk => {
+    text += chunk
+  })
+  child.stderr?.on('data', chunk => {
+    text += chunk
+  })
+
+  const code = await new Promise(resolve => {
+    child.on('error', () => resolve(-1))
+    child.on('close', code => resolve(code))
+  })
+
+  const need = /needs at least (\d+) MiB RAM and (\d+) MiB VRAM/i.exec(text)
+  if (need) {
+    return {
+      ok: false,
+      need: { ram: Number(need[1]), vram: Number(need[2]) },
+      error: '当前上限不够',
+    }
+  }
+
+  const peak = /Estimated selected peak RAM (\d+) MiB, VRAM (\d+) MiB/i.exec(text)
+  if (code === 0 && peak) {
+    return { ok: true, ram: Number(peak[1]), vram: Number(peak[2]) }
+  }
+
+  const tail = text.trim().split('\n').slice(-3).join('\n')
+  return { ok: false, error: tail || `估算失败（代码 ${code}）` }
 }
 
 /** 加入队列；空闲时立刻开始 */
@@ -507,7 +618,11 @@ export const cancelAll = () => {
     target.message = '正在停止'
     killChild(target.child)
     // 进程没起来或杀不掉时，别让界面一直卡在「停止中」
-    setTimeout(() => settleCancelled(target), 4000)
+    setTimeout(() => {
+      if (target.status !== 'cancelling') return
+      hardKill(target.child)
+      settleCancelled(target)
+    }, 4000)
     cancelled = true
   }
 

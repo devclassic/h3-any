@@ -5,7 +5,7 @@
       <div v-if="!previewSrc && !running" class="placeholder">生成结果将在此预览</div>
 
       <div v-if="running" class="preview-loading">
-        <Trace :size="56" color="#ffffff" :duration="1200" />
+        <Trace :size="40" color="#ffffff" :duration="1200" />
       </div>
 
       <div v-if="running" class="overlay">
@@ -88,7 +88,9 @@
   const previewSrc = computed(() => store.job.outputUrl)
   const needsAssets = computed(() => store.settings.mode !== 't2va')
   const hasWork = computed(() => running.value || store.job.pending > 0)
-  const showQueueCount = computed(() => running.value || store.job.pending > 0)
+  const showQueueCount = computed(
+    () => (running.value || store.job.pending > 0) && store.job.total > 0,
+  )
 
   const now = ref(Date.now())
 
@@ -327,6 +329,11 @@
     pointer-events: none;
     filter: drop-shadow(0 1px 6px rgba(0, 0, 0, 0.55));
   }
+  /* 兜底：即使组件样式没跟上，也不会铺满预览区 */
+  .preview-loading :deep(svg) {
+    width: 40px;
+    height: 40px;
+  }
 
   .overlay {
     position: absolute;
@@ -348,6 +355,7 @@
     color: #fff;
     font-size: 12px;
     line-height: 1.6;
+    white-space: pre-wrap;
     word-break: break-word;
   }
 

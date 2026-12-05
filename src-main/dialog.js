@@ -2,7 +2,7 @@ import { readFile, unlink, writeFile } from 'fs/promises'
 import { randomUUID } from 'crypto'
 import { tmpdir } from 'os'
 import { join } from 'path'
-import { showSaveDialogFfi } from './save-ffi.js'
+import { spawn } from 'cross-spawn'
 
 /**
  * 保存对话框。
@@ -12,6 +12,7 @@ import { showSaveDialogFfi } from './save-ffi.js'
  * - macOS:   osascript 的 choose file name
  * - Linux:   zenity / kdialog
  *
+ * 三者的启动都走 cross-spawn，参数与路径处理保持跨平台写法；
  * 统一返回目标路径；用户取消返回空字符串。
  */
 
@@ -19,6 +20,36 @@ const isWindows = process.platform === 'win32'
 const isMac = process.platform === 'darwin'
 
 const TITLE = '保存视频'
+
+/** 启动一个外部命令并收集输出；命令不存在返回 null */
+const run = (cmd, args) =>
+  new Promise(resolve => {
+    let stdout = ''
+    let stderr = ''
+    let child
+    try {
+      child = spawn(cmd, args, { windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] })
+    } catch {
+      resolve(null)
+      return
+    }
+
+    let done = false
+    const finish = value => {
+      if (done) return
+      done = true
+      resolve(value)
+    }
+
+    child.stdout?.on('data', chunk => {
+      stdout += chunk
+    })
+    child.stderr?.on('data', chunk => {
+      stderr += chunk
+    })
+    child.on('error', () => finish(null))
+    child.on('close', code => finish({ code, stdout, stderr }))
+  })
 
 const describeFilter = fileName => {
   const lower = fileName.toLowerCase()
@@ -87,6 +118,8 @@ const saveOnWindows = async (fileName, initialDir) => {
 
   // 打包后 Worker 可能取不到文件，退回主线程直接调（会短暂卡住窗口）
   try {
+    // 只在 Windows 分支里加载，其他平台不会碰这个模块
+    const { showSaveDialogFfi } = await import('./save-ffi.js')
     return showSaveDialogFfi(options)
   } catch (error) {
     console.warn('[save] FFI 对话框失败，回退 PowerShell：', error.message)
@@ -124,28 +157,23 @@ const saveWithPowerShell = async (fileName, initialDir, filter) => {
   await writeFile(scriptPath, `\ufeff${WIN_SCRIPT}`, 'utf8')
 
   try {
-    const command = new Deno.Command('powershell.exe', {
-      args: [
-        '-NoProfile',
-        '-STA',
-        '-ExecutionPolicy',
-        'Bypass',
-        '-File',
-        scriptPath,
-        fileName,
-        initialDir,
-        outPath,
-        `${filter.label} (${filter.pattern})|${filter.pattern}|所有文件 (*.*)|*.*`,
-        TITLE,
-      ],
-      stdout: 'piped',
-      stderr: 'piped',
-    })
+    const result = await run('powershell.exe', [
+      '-NoProfile',
+      '-STA',
+      '-ExecutionPolicy',
+      'Bypass',
+      '-File',
+      scriptPath,
+      fileName,
+      initialDir,
+      outPath,
+      `${filter.label} (${filter.pattern})|${filter.pattern}|所有文件 (*.*)|*.*`,
+      TITLE,
+    ])
 
-    const { code, stderr } = await command.output()
-    if (code !== 0) {
-      const text = new TextDecoder().decode(stderr).trim()
-      throw new Error(text || `保存对话框异常退出（${code}）`)
+    if (!result) throw new Error('未找到 powershell.exe')
+    if (result.code !== 0) {
+      throw new Error(result.stderr.trim() || `保存对话框异常退出（${result.code}）`)
     }
 
     try {
@@ -180,19 +208,13 @@ const saveOnMac = async (fileName, initialDir) => {
   await writeFile(scriptPath, MAC_SCRIPT, 'utf8')
 
   try {
-    const command = new Deno.Command('osascript', {
-      args: [scriptPath, fileName, initialDir, TITLE],
-      stdout: 'piped',
-      stderr: 'piped',
-    })
-
-    const { code, stdout, stderr } = await command.output()
-    if (code !== 0) {
-      const text = new TextDecoder().decode(stderr).trim()
-      throw new Error(text || `保存对话框异常退出（${code}）`)
+    const result = await run('osascript', [scriptPath, fileName, initialDir, TITLE])
+    if (!result) throw new Error('未找到 osascript')
+    if (result.code !== 0) {
+      throw new Error(result.stderr.trim() || `保存对话框异常退出（${result.code}）`)
     }
 
-    return new TextDecoder().decode(stdout).trim()
+    return result.stdout.trim()
   } finally {
     await cleanup([scriptPath])
   }
@@ -200,19 +222,11 @@ const saveOnMac = async (fileName, initialDir) => {
 
 // ── Linux ────────────────────────────────────────────────────────────────────
 
-const runQuiet = async (cmd, args) => {
-  try {
-    return await new Deno.Command(cmd, { args, stdout: 'piped', stderr: 'piped' }).output()
-  } catch {
-    return null // 命令不存在
-  }
-}
-
 const saveOnLinux = async (fileName, initialDir) => {
   const filter = describeFilter(fileName)
   const target = join(initialDir, fileName)
 
-  const zenity = await runQuiet('zenity', [
+  const zenity = await run('zenity', [
     '--file-selection',
     '--save',
     '--confirm-overwrite',
@@ -222,21 +236,21 @@ const saveOnLinux = async (fileName, initialDir) => {
   ])
 
   if (zenity) {
-    if (zenity.code === 0) return new TextDecoder().decode(zenity.stdout).trim()
+    if (zenity.code === 0) return zenity.stdout.trim()
     if (zenity.code === 1) return ''
-    throw new Error(new TextDecoder().decode(zenity.stderr).trim() || `zenity 异常退出（${zenity.code}）`)
+    throw new Error(zenity.stderr.trim() || `zenity 异常退出（${zenity.code}）`)
   }
 
-  const kdialog = await runQuiet('kdialog', [
+  const kdialog = await run('kdialog', [
     '--getsavefilename',
     target,
     `${filter.label} (${filter.pattern})`,
   ])
 
   if (kdialog) {
-    if (kdialog.code === 0) return new TextDecoder().decode(kdialog.stdout).trim()
+    if (kdialog.code === 0) return kdialog.stdout.trim()
     if (kdialog.code === 1) return ''
-    throw new Error(new TextDecoder().decode(kdialog.stderr).trim() || `kdialog 异常退出（${kdialog.code}）`)
+    throw new Error(kdialog.stderr.trim() || `kdialog 异常退出（${kdialog.code}）`)
   }
 
   throw new Error('没有找到 zenity 或 kdialog，无法弹出保存对话框')
