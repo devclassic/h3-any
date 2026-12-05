@@ -15,17 +15,18 @@
 
         <span class="tag" :class="task.status">{{ labelOf(task.status) }}</span>
 
-        <el-button
-          v-if="deletable(task)"
-          link
-          type="danger"
-          size="small"
-          :loading="busy === task.uid"
-          @click="remove(task)"
-        >
-          删除
-        </el-button>
-        <span v-else class="holder" />
+        <span class="act">
+          <el-button
+            v-if="deletable(task)"
+            link
+            type="danger"
+            size="small"
+            :loading="busy === task.uid"
+            @click="remove(task)"
+          >
+            删除
+          </el-button>
+        </span>
       </div>
     </div>
     <el-empty v-else description="队列为空" :image-size="60" class="empty" />
@@ -142,10 +143,12 @@
   }
   .tag {
     flex: none;
-    padding: 0 6px;
+    width: 44px;
+    padding: 0;
     border-radius: 4px;
     font-size: 11px;
     line-height: 18px;
+    text-align: center;
     background: #f0f2f5;
     color: #909399;
   }
@@ -161,9 +164,11 @@
     background: #fef0f0;
     color: #f56c6c;
   }
-  .holder {
+  .act {
     flex: none;
-    width: 44px;
+    width: 40px;
+    display: flex;
+    justify-content: flex-end;
   }
   .empty {
     padding: 16px 0 8px;
